@@ -12,6 +12,9 @@ Người dùng yêu cầu từ ngày 11/11/2026: mỗi lần nâng cấp phải 
 | Antigravity không lặp nhiều header deadline trên cùng account | Hook executor; lỗi capacity rõ ràng được chuyển sang account fallback |
 | Lượt Gemini có lịch sử tool dài được chờ headers lâu hơn | Helper prefill và hook base executor; mặc định 200 giây, có cấu hình; client vẫn hủy ngay |
 | Giữ đúng model và thinking tier | Mapping Antigravity chính xác; model lạ không được chọn bằng tiền tố mơ hồ; thêm model mới phải có test tier |
+| Carbon bare giữ mặc định medium | Đã chấp nhận ngày 23/11/2026; API và MITM phải nhất quán, explicit tier vẫn giữ nguyên |
+| Dừng cả retry prompt và continuation | Kiểm tra abort trước dispatch mới; hủy stream phải truyền tới continuation đang chạy; không trả partial success khi JSON bị hủy |
+| Log chẩn đoán không lộ dữ liệu | REQUEST_DIAG dùng requestId tạo nội bộ, account đã hash, model/tier, headersMs, attempt/hop và lý do fallback; không thêm prompt, header, token hoặc raw error body |
 | Không cắt đầu ra bằng guard 8.192 token đã bị loại bỏ | Giữ ngân sách hợp lệ của client và kiểm tra tool call hoàn chỉnh, không chỉ headers hoặc thinking |
 | Bảo toàn dữ liệu và cấu hình người dùng | Không thay account activation/priority, credentials, mapping, hosts hoặc CA ngoài thay đổi đã được yêu cầu |
 

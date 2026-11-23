@@ -2,6 +2,7 @@ import { HTTP_STATUS, RETRY_CONFIG, DEFAULT_RETRY_CONFIG, resolveRetryEntry, FET
 import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { abortableDelay } from "../utils/abortableDelay.js";
+import { logRequestDiagnostic } from "../utils/requestDiagnostics.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
@@ -98,7 +99,7 @@ export class BaseExecutor {
     return { status: response.status, message: bodyText || `HTTP ${response.status}` };
   }
 
-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null, directFetch = null }) {
+  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null, directFetch = null, requestDiagnostics = null }) {
     const fallbackCount = this.getFallbackCount();
     let lastError = null;
     let lastStatus = 0;
@@ -122,6 +123,7 @@ export class BaseExecutor {
       }
       retryAttemptsByUrl[urlIndex]++;
       log?.debug?.("RETRY", `${reason} retry ${retryAttemptsByUrl[urlIndex]}/${attempts} after ${waitMs / 1000}s`);
+      logRequestDiagnostic(log, requestDiagnostics, "retry", { model, attempt: requestDiagnostics?.attempts, status: Number(statusKey), waitMs, reason: response ? "http-status" : "network-error" });
       await abortableDelay(waitMs, signal);
       return true;
     };
@@ -143,9 +145,12 @@ export class BaseExecutor {
       const connectTimer = setTimeout(() => connectCtrl.abort(new Error("fetch connect timeout")), timeoutMs);
       const mergedSignal = signal ? AbortSignal.any([signal, connectCtrl.signal]) : connectCtrl.signal;
 
+      const fetchT0 = Date.now();
+      const attempt = requestDiagnostics ? ++requestDiagnostics.attempts : 0;
+      const generation = transformedBody?.request?.generationConfig || transformedBody?.generationConfig;
+      logRequestDiagnostic(log, requestDiagnostics, "dispatch", { model, upstreamModel: transformedBody?.model || model, tier: generation?.thinkingConfig?.thinkingLevel, attempt, deadlineMs: timeoutMs });
       try {
         const bodyStr = JSON.stringify(transformedBody);
-        const fetchT0 = Date.now();
         dbg("FETCH", `${this.provider.toUpperCase()} → ${url} | body=${bodyStr.length}B | connectTimeout=${timeoutMs}ms`);
         const effectiveProxyOptions = forceFreshSocketByUrl[urlIndex]
           ? { ...(proxyOptions || {}), forceFreshSocket: true }
@@ -160,6 +165,7 @@ export class BaseExecutor {
           ...(directFetch ? { directFetch } : {}),
         }, effectiveProxyOptions);
         clearTimeout(connectTimer);
+        logRequestDiagnostic(log, requestDiagnostics, "headers", { model, attempt, status: response.status, headersMs: Date.now() - fetchT0 });
         const ct = response.headers?.get?.("content-type") || "";
         const cl = response.headers?.get?.("content-length") || "?";
         dbg("FETCH", `${this.provider.toUpperCase()} ← ${response.status} | ttft=${Date.now() - fetchT0}ms | ct=${ct} | cl=${cl}`);
@@ -180,6 +186,7 @@ export class BaseExecutor {
         return { response, url, headers, transformedBody };
       } catch (error) {
         clearTimeout(connectTimer);
+        logRequestDiagnostic(log, requestDiagnostics, "dispatch-failed", { model, attempt, headersMs: Date.now() - fetchT0, reason: signal?.aborted ? "client-abort" : connectCtrl.signal.aborted ? "headers-timeout" : "network-error" });
         signal?.throwIfAborted();
         lastError = error;
         const isConnectTimeout = connectCtrl.signal.aborted;

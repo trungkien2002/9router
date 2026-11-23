@@ -1,4 +1,6 @@
 import "open-sse/index.js";
+import { randomUUID } from "node:crypto";
+import { createRequestDiagnostics, logRequestDiagnostic } from "open-sse/utils/requestDiagnostics.js";
 
 import {
   getProviderCredentials,
@@ -274,6 +276,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   const userAgent = request?.headers?.get("user-agent") || "";
 
   // Try with available accounts (fallback on errors)
+  const diagnosticRequestId = randomUUID();
   const excludeConnectionIds = new Set();
   let lastError = null;
   let lastStatus = null;
@@ -316,7 +319,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     // Use shared chatCore
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
+    const requestDiagnostics = provider === "antigravity"
+      ? createRequestDiagnostics(credentials.connectionId, diagnosticRequestId) : null;
     const result = await handleChatCore({
+      requestDiagnostics,
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
@@ -337,6 +343,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       ponytailLevel: chatSettings.ponytailLevel || "full",
       customPromptEnabled: !!chatSettings.customPromptEnabled,
       customPrompt: chatSettings.customPrompt || "",
+      reaAllowEnabled: !!chatSettings.reaAllowEnabled,
       pxpipeEnabled: !!chatSettings.pxpipeEnabled,
       pxpipeMinChars: chatSettings.pxpipeMinChars,
       pxpipeTimeoutMs: chatSettings.pxpipeTimeoutMs,
@@ -383,6 +390,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs)).shouldFallback;
 
     if (shouldFallback) {
+      logRequestDiagnostic(log, requestDiagnostics, "account-fallback", { model, status: result.status, reason: quotaResetMs ? "quota-reset" : "upstream-error" });
       log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);
       excludeConnectionIds.add(credentials.connectionId);
       lastError = result.error;

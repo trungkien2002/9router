@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
+import { createRequestDiagnostics, logRequestDiagnostic } from '../../open-sse/utils/requestDiagnostics.js';
 it('stops fallback after cancellation (dependency-stub handler harness)',async()=>{
 const path=new URL('../../src/sse/handlers/chat.js',import.meta.url);
 const raw=fs.readFileSync(path,'utf8');
@@ -17,7 +18,8 @@ for (const mode of ['already_aborted','abort_while_first_core_is_pending']) {
   const calls=[];
   const log=new Proxy({}, {get:()=>()=>{}});
   const accountIds=['fixture-A','fixture-B'];
-  const context=vm.createContext({URL,Response,console:{log(){},warn(){},error(){}},Set,Date,Promise,
+const context=vm.createContext({URL,Response,console:{log(){},warn(){},error(){}},Set,Date,Promise,
+    randomUUID: crypto.randomUUID, createRequestDiagnostics, logRequestDiagnostic,
     log,HTTP_STATUS:{BAD_REQUEST:400,UNAUTHORIZED:401,FORBIDDEN:403,NOT_FOUND:404,SERVICE_UNAVAILABLE:503},
     DEFAULT_HEADROOM_URL:'http://fixture.invalid',appendPxpipeEvent(){},
     stripModelContextMarker:model=>({model,contextMarker:null}),resolveSessionIdentity:()=>null,
