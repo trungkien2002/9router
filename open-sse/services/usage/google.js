@@ -164,6 +164,7 @@ export async function getAntigravityUsage(accessToken, providerSpecificData, pro
     const paidTierId = subscriptionInfo?.paidTier?.id;
     const isFreeTier = !paidTierId || paidTierId === "free-tier";
 
+    const unknownModels = new Set();
     // Parse model quotas only for paid-tier accounts.
     // Free-tier accounts skip this — their only meaningful quota is the weekly limit.
     if (!isFreeTier && data.models) {
@@ -213,19 +214,17 @@ export async function getAntigravityUsage(accessToken, providerSpecificData, pro
       ];
 
       for (const [modelKey, info] of Object.entries(data.models)) {
-        // Skip models without quota info
-        if (!info.quotaInfo) {
-          continue;
-        }
-
         // Skip internal models and non-important models
         if (info.isInternal || !importantModels.includes(modelKey)) {
           continue;
         }
 
-        const remainingFraction = info.quotaInfo.remainingFraction;
+        const remainingFraction = info.quotaInfo?.remainingFraction;
         // Missing telemetry is unknown. Only an explicit zero means exhausted.
-        if (!Number.isFinite(remainingFraction) || remainingFraction < 0 || remainingFraction > 1) continue;
+        if (!Number.isFinite(remainingFraction) || remainingFraction < 0 || remainingFraction > 1) {
+          unknownModels.add(modelKey);
+          continue;
+        }
         const remainingPercentage = remainingFraction * 100;
 
         // Convert percentage to used/total for UI compatibility
@@ -256,13 +255,15 @@ export async function getAntigravityUsage(accessToken, providerSpecificData, pro
       // Reconcile short-window session quota if models are exhausted:
       // If every model in a family is locked/exhausted (remainingPercentage === 0)
       // until a future reset time, update the 5h session row (not the weekly row).
-      const entries = Object.entries(quotas);
+      // Include missing readings in the all-exhausted check. One reported zero
+      // cannot establish exhaustion for a family with unreported tiers.
+      const entries = [...Object.entries(quotas), ...Array.from(unknownModels, key => [key, {}])];
       const argonModels = entries.filter(([k]) => k.startsWith("gemini-") && k.includes("argon"));
       const geminiModels = entries.filter(([k]) => k.startsWith("gemini-") && !k.includes("image") && !k.includes("argon"));
       const claudeModels = entries.filter(([k]) => k.startsWith("claude-"));
 
       if (weeklyQuotas.gemini_argon_session && argonModels.length > 0) {
-        const allArgonExhausted = argonModels.every(([, q]) => (q.remainingPercentage ?? 0) === 0);
+        const allArgonExhausted = argonModels.every(([, q]) => q.remainingPercentage === 0);
         if (allArgonExhausted && weeklyQuotas.gemini_argon_session.remainingPercentage > 0) {
           const maxResetAt = argonModels.reduce((max, [, q]) =>
             !max || (q.resetAt && new Date(q.resetAt) > new Date(max)) ? q.resetAt : max, null
@@ -276,7 +277,7 @@ export async function getAntigravityUsage(accessToken, providerSpecificData, pro
       }
 
       if (weeklyQuotas.gemini_session && geminiModels.length > 0) {
-        const allGeminiExhausted = geminiModels.every(([, q]) => (q.remainingPercentage ?? 0) === 0);
+        const allGeminiExhausted = geminiModels.every(([, q]) => q.remainingPercentage === 0);
         if (allGeminiExhausted && weeklyQuotas.gemini_session.remainingPercentage > 0) {
           const maxResetAt = geminiModels.reduce((max, [, q]) =>
             !max || (q.resetAt && new Date(q.resetAt) > new Date(max)) ? q.resetAt : max, null
@@ -290,7 +291,7 @@ export async function getAntigravityUsage(accessToken, providerSpecificData, pro
       }
 
       if (weeklyQuotas.claude_gpt_session && claudeModels.length > 0) {
-        const allClaudeExhausted = claudeModels.every(([, q]) => (q.remainingPercentage ?? 0) === 0);
+        const allClaudeExhausted = claudeModels.every(([, q]) => q.remainingPercentage === 0);
         if (allClaudeExhausted && weeklyQuotas.claude_gpt_session.remainingPercentage > 0) {
           const maxResetAt = claudeModels.reduce((max, [, q]) =>
             !max || (q.resetAt && new Date(q.resetAt) > new Date(max)) ? q.resetAt : max, null

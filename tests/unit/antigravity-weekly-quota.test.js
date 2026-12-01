@@ -439,7 +439,7 @@ describe("weekly quota isolation from existing quota", () => {
     });
   });
 
-  it("reconciles 5h session quota to 0% when all paid-tier family models are exhausted without clobbering weekly quota", async () => {
+  it.each([true, false])("reconciles the session only with explicit exhaustion of every tier (all known: %s)", async (allKnown) => {
     proxyAwareFetch.mockImplementation(async (url) => {
       if (url.includes(":loadCodeAssist")) {
         return {
@@ -456,9 +456,9 @@ describe("weekly quota isolation from existing quota", () => {
             models: {
               "gemini-3.8-flash-high": {
                 displayName: "Gemini 3.8 Flash (High)",
-                // Exhausted model: no remainingFraction, future resetTime (5h window reset)
-                quotaInfo: { resetTime: "2026-09-13T12:00:00Z" },
+                quotaInfo: { remainingFraction: 0, resetTime: "2026-09-13T12:00:00Z" },
               },
+              "gemini-3.8-flash-medium": { quotaInfo: allKnown ? { remainingFraction: 0 } : {} },
             },
           }),
         };
@@ -501,10 +501,10 @@ describe("weekly quota isolation from existing quota", () => {
 
     // 5h session quota should be reconciled to 0% with the family reset time
     expect(result.quotas.gemini_session).toMatchObject({
-      used: 1000,
+      used: allKnown ? 1000 : 0,
       total: 1000,
-      remainingPercentage: 0,
-      resetAt: "2026-09-13T12:00:00.000Z",
+      remainingPercentage: allKnown ? 0 : 100,
+      resetAt: allKnown ? "2026-09-13T12:00:00.000Z" : "2026-09-13T11:00:00.000Z",
     });
 
     // Weekly quota should remain intact and NOT be clobbered to 0% or steal the 5h resetAt

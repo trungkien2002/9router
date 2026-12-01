@@ -5,9 +5,10 @@ import { createPortal } from "react-dom";
 import { getStatusVariant as getConnectionStatusVariant } from "@/shared/utils/connectionStatus";
 import PropTypes from "prop-types";
 import { Badge, Toggle, Tooltip } from "@/shared/components";
+import { translate } from "@/i18n/runtime";
 import CooldownTimer from "./CooldownTimer";
 
-export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null, autoPing = null }) {
+export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null, autoPing = null, quotaState = null }) {
   const [showProxyDropdown, setShowProxyDropdown] = useState(false);
   const [updatingProxy, setUpdatingProxy] = useState(false);
   const proxyDropdownRef = useRef(null);
@@ -211,6 +212,19 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
             <p className="text-xs text-text-muted truncate">{secondaryDisplayName}</p>
           )}
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+            {quotaState && (
+              <span title={[
+                quotaState.source,
+                quotaState.reason && translate(quotaState.reason),
+                quotaState.checkedAt && translate("Last checked") + " · " + new Date(quotaState.checkedAt).toLocaleString(),
+                quotaState.nextCheck && translate("Next check") + " · " + new Date(quotaState.nextCheck).toLocaleString(),
+              ].filter(Boolean).join("\n")}>
+                <Badge size="sm" variant={quotaState.status === "Serving" ? "success" : quotaState.status === "Quota paused" ? "warning" : "default"}>
+                  {translate(!connection.isActive ? "Manually disabled" : quotaState.status)}
+                  {connection.isActive && quotaState.percent != null && " · " + Number(quotaState.percent.toFixed(3)) + "%"}
+                </Badge>
+              </span>
+            )}
             <Badge variant={getStatusVariant()} size="sm" dot>
               {connection.isActive === false ? "disabled" : (effectiveStatus || "Unknown")}
             </Badge>

@@ -107,6 +107,11 @@ async function runHeavyStartup() {
 
   configureTunnelMonitoring(settings);
 
+  if (settings.providerStrategies?.antigravity?.fallbackStrategy === "quota-sticky") {
+    import("@/sse/services/antigravityQuotaSticky").then(m => m.startQuotaStickyMonitor())
+      .catch(() => console.warn("[Quota Sticky] Monitor startup failed"));
+  }
+
   if (hasQuotaAutoPingEnabled(settings)) {
     import("@/shared/services/quotaAutoPing")
       .then(({ startQuotaAutoPing }) => startQuotaAutoPing())

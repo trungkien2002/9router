@@ -32,6 +32,20 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     : (excludeConnectionIds ? new Set([excludeConnectionIds]) : new Set());
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
+  const providerId = resolveProviderId(provider);
+  let quotaPin = null;
+  if (providerId === "antigravity") {
+    const settings = await getSettings();
+    if (settings.providerStrategies?.antigravity?.fallbackStrategy === "quota-sticky") {
+      const { selectQuotaAccount } = await import("./antigravityQuotaSticky.js");
+      const decision = await selectQuotaAccount(model, excludeSet);
+      if (!decision.id) {
+        const retryAfter = new Date(decision.retryAt || Date.now() + 30_000).toISOString();
+        return { allRateLimited: true, retryAfter, retryAfterHuman: formatRetryAfter(retryAfter), lastError: decision.reason };
+      }
+      quotaPin = decision.id;
+    }
+  }
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -39,9 +53,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
   try {
     await currentMutex;
-
-    // Resolve alias to provider ID (e.g., "kc" -> "kilocode")
-    const providerId = resolveProviderId(provider);
 
     // Inject a virtual connection for no-auth free providers (with optional proxy pool from settings)
     if (FREE_PROVIDERS[providerId]?.noAuth) {
@@ -85,6 +96,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
+      if (quotaPin && c.id !== quotaPin) return false;
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
       const enabled = c.providerSpecificData?.enabledModels;
@@ -144,6 +156,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     // Per-provider strategy overrides global setting
     const providerOverride = (settings.providerStrategies || {})[providerId] || {};
     const strategy = providerOverride.fallbackStrategy || settings.fallbackStrategy || "fill-first";
+
+    if (providerId === "antigravity" && strategy === "quota-sticky" && !quotaPin) return null;
 
     let connection;
     // Pin to preferred connection if specified and available

@@ -77,6 +77,9 @@ export default function ProviderDetailPage() {
   const [selectedConnectionIds, setSelectedConnectionIds] = useState([]);
   const [bulkProxyPoolId, setBulkProxyPoolId] = useState("__none__");
   const [bulkUpdatingProxy, setBulkUpdatingProxy] = useState(false);
+  const [quotaStatus, setQuotaStatus] = useState(null);
+  const [strategyError, setStrategyError] = useState("");
+  const [savingStrategy, setSavingStrategy] = useState(false);
   const [providerStrategy, setProviderStrategy] = useState(null);
   const [providerStickyLimit, setProviderStickyLimit] = useState("");
   const [thinkingMode, setThinkingMode] = useState("auto");
@@ -314,6 +317,24 @@ export default function ProviderDetailPage() {
       .catch(() => {});
   }, [providerId]);
 
+  useEffect(() => {
+    if (providerId !== "antigravity" || providerStrategy !== "quota-sticky") return;
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const res = await fetch("/api/providers/antigravity/quota-sticky", { cache: "no-store", signal: controller.signal });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        if (!controller.signal.aborted) setQuotaStatus(data);
+      } catch {
+        if (!controller.signal.aborted) setQuotaStatus({ error: true });
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 10_000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [providerId, providerStrategy]);
+
   const fetchConnections = useCallback(async () => {
     try {
       const [connectionsRes, nodesRes, proxyPoolsRes, settingsRes] = await Promise.all([
@@ -387,13 +408,18 @@ export default function ProviderDetailPage() {
   };
 
   const saveProviderStrategy = async (strategy, stickyLimit) => {
+    setStrategyError("");
+    setSavingStrategy(true);
     try {
       const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
+      if (!settingsRes.ok) throw new Error();
+      const settingsData = await settingsRes.json();
       const current = settingsData.providerStrategies || {};
 
       // Build override: null strategy means remove override, use global
-      const override = {};
+      const override = { ...current[providerId] };
+      delete override.fallbackStrategy;
+      delete override.stickyRoundRobinLimit;
       if (strategy) override.fallbackStrategy = strategy;
       if (strategy === "round-robin" && stickyLimit !== "") {
         override.stickyRoundRobinLimit = Number(stickyLimit) || 3;
@@ -406,13 +432,17 @@ export default function ProviderDetailPage() {
         updated[providerId] = override;
       }
 
-      await fetch("/api/settings", {
+      const result = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ providerStrategies: updated }),
       });
-    } catch (error) {
-      console.log("Error saving provider strategy:", error);
+      if (!result.ok) throw new Error();
+    } catch {
+      setStrategyError("Could not save routing settings");
+      await fetchConnections();
+    } finally {
+      setSavingStrategy(false);
     }
   };
 
@@ -1070,6 +1100,7 @@ export default function ProviderDetailPage() {
             <div className="flex-1 min-w-0">
               <ConnectionRow
                 connection={conn}
+                quotaState={providerId === "antigravity" && providerStrategy === "quota-sticky" ? quotaStatus?.accounts?.[conn.id] : null}
                 proxyPools={proxyPools}
                 isOAuth={isOAuth}
                 isFirst={index === 0}
@@ -1601,11 +1632,30 @@ export default function ProviderDetailPage() {
               )}
               {/* Round Robin toggle */}
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-text-muted font-medium">Round Robin</span>
-                <Toggle
-                  checked={providerStrategy === "round-robin"}
-                  onChange={handleRoundRobinToggle}
-                />
+                {providerId === "antigravity" ? (
+                  <Select
+                    aria-label={translate("Account routing")}
+                    disabled={savingStrategy}
+                    value={providerStrategy || "default"}
+                    options={[
+                      { value: "default", label: translate("Use global strategy") },
+                      { value: "fill-first", label: translate("Fill first") },
+                      { value: "round-robin", label: "Round Robin" },
+                      { value: "quota-sticky", label: translate("Quota sticky (5%)") },
+                    ]}
+                    onChange={e => {
+                      const strategy = e.target.value === "default" ? null : e.target.value;
+                      setProviderStrategy(strategy);
+                      setQuotaStatus(null);
+                      saveProviderStrategy(strategy, providerStickyLimit);
+                    }}
+                  />
+                ) : (
+                  <>
+                    <span className="text-xs text-text-muted font-medium">Round Robin</span>
+                    <Toggle checked={providerStrategy === "round-robin"} onChange={handleRoundRobinToggle} />
+                  </>
+                )}
                 {providerStrategy === "round-robin" && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs text-text-muted">Sticky:</span>
@@ -1623,6 +1673,13 @@ export default function ProviderDetailPage() {
             </div>
           </div>
 
+          {strategyError && <p role="alert" className="mb-3 text-sm text-red-500">{translate(strategyError)}</p>}
+          {providerId === "antigravity" && providerStrategy === "quota-sticky" && (
+            <div className="mb-4 rounded-lg border border-border px-4 py-3 text-sm">
+              <p className="font-medium">{quotaStatus?.model || translate(quotaStatus?.error ? "Quota status unavailable" : "Waiting for a model request")}</p>
+              <p className="mt-1 text-xs text-text-muted">{translate("One account serves new requests until its model quota reaches 5%. Only enabled accounts participate.")}</p>
+            </div>
+          )}
           {connections.length === 0 ? (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-3">
