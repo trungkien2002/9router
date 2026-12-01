@@ -223,7 +223,9 @@ export async function getAntigravityUsage(accessToken, providerSpecificData, pro
           continue;
         }
 
-        const remainingFraction = info.quotaInfo.remainingFraction || 0;
+        const remainingFraction = info.quotaInfo.remainingFraction;
+        // Missing telemetry is unknown. Only an explicit zero means exhausted.
+        if (!Number.isFinite(remainingFraction) || remainingFraction < 0 || remainingFraction > 1) continue;
         const remainingPercentage = remainingFraction * 100;
 
         // Convert percentage to used/total for UI compatibility

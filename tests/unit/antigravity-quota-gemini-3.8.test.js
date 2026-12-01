@@ -19,6 +19,9 @@ const proxyAwareFetch = vi.fn(async (url) => ({
             displayName: "Gemini 3.8 Flash (Low)",
             quotaInfo: { remainingFraction: 0.35, resetTime: "2026-08-25T12:00:00Z" },
           },
+          "gemini-3.7-flash-high": { quotaInfo: { remainingFraction: 0 } },
+          "gemini-3.7-flash-medium": { quotaInfo: {} },
+          "gemini-3.7-flash-low": { quotaInfo: { remainingFraction: 0.05 } },
           "internal-model": {
             displayName: "Internal",
             isInternal: true,
@@ -58,4 +61,12 @@ describe("Antigravity quota tracker: Gemini 3.8 Flash usage bars", () => {
       remainingPercentage: 35,
     });
   });
+  it("distinguishes missing, zero and five percent for individual tiers", async () => {
+    const { getAntigravityUsage } = await import("../../open-sse/services/usage/google.js");
+    const { quotas } = await getAntigravityUsage("fixture", {});
+    expect(quotas["gemini-3.7-flash-high"].remainingPercentage).toBe(0);
+    expect(quotas["gemini-3.7-flash-medium"]).toBeUndefined();
+    expect(quotas["gemini-3.7-flash-low"].remainingPercentage).toBe(5);
+  });
+
 });
