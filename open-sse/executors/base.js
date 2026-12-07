@@ -138,11 +138,21 @@ export class BaseExecutor {
 
       if (!retryAttemptsByUrl[urlIndex]) retryAttemptsByUrl[urlIndex] = 0;
 
+      // Subclass may answer locally instead of sending (e.g. a request the upstream
+      // already refused recently — same answer, zero upstream calls).
+      if (this.beforeUpstreamFetch) {
+        const local = await this.beforeUpstreamFetch(transformedBody, { model, body, stream, credentials, url });
+        if (local) return { response: local, url, headers, transformedBody };
+      }
+      signal?.throwIfAborted();
+
       // Abort if upstream doesn't return response headers within connection timeout
       const connectCtrl = new AbortController();
       const defaultTimeoutMs = this.config?.timeoutMs || FETCH_CONNECT_TIMEOUT_MS;
       const timeoutMs = this.getResponseHeadersTimeoutMs?.({ model, body: transformedBody, defaultTimeoutMs }) || defaultTimeoutMs;
-      const connectTimer = setTimeout(() => connectCtrl.abort(new Error("fetch connect timeout")), timeoutMs);
+      const connectTimer = setTimeout(() => {
+        connectCtrl.abort(new Error(`Upstream did not send response headers within ${timeoutMs} ms`));
+      }, timeoutMs);
       const mergedSignal = signal ? AbortSignal.any([signal, connectCtrl.signal]) : connectCtrl.signal;
 
       const fetchT0 = Date.now();
@@ -170,14 +180,20 @@ export class BaseExecutor {
         const cl = response.headers?.get?.("content-length") || "?";
         dbg("FETCH", `${this.provider.toUpperCase()} ← ${response.status} | ttft=${Date.now() - fetchT0}ms | ct=${ct} | cl=${cl}`);
 
-        if (await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) {
+        // Subclass may veto any further retry/fallback (e.g. a per-request budget on
+        // upstream 429s), in which case this response goes back to the caller as-is.
+        const retryAllowed = this.beforeUpstreamRetry
+          ? await this.beforeUpstreamRetry(response, { model, body, credentials, urlIndex, transformedBody })
+          : true;
+
+        if (retryAllowed && await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) {
           // A 502 from an edge is typically a poisoned keep-alive socket — retry fresh.
           if (response.status === HTTP_STATUS.BAD_GATEWAY) forceFreshSocketByUrl[urlIndex] = true;
           urlIndex--;
           continue;
         }
 
-        if (this.shouldRetry(response.status, urlIndex)) {
+        if (retryAllowed && this.shouldRetry(response.status, urlIndex)) {
           log?.debug?.("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
           lastStatus = response.status;
           continue;
@@ -189,7 +205,7 @@ export class BaseExecutor {
         logRequestDiagnostic(log, requestDiagnostics, "dispatch-failed", { model, attempt, headersMs: Date.now() - fetchT0, reason: signal?.aborted ? "client-abort" : connectCtrl.signal.aborted ? "headers-timeout" : "network-error" });
         signal?.throwIfAborted();
         lastError = error;
-        const isConnectTimeout = connectCtrl.signal.aborted;
+        const isConnectTimeout = connectCtrl.signal.aborted && mergedSignal.reason === connectCtrl.signal.reason;
         if (isConnectTimeout) {
           error = Object.assign(new Error(`Upstream response headers timed out after ${timeoutMs}ms`, { cause: error }), {
             name: "TimeoutError", code: "FETCH_CONNECT_TIMEOUT",

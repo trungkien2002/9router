@@ -27,7 +27,7 @@ vi.mock("open-sse/services/usage/google.js", () => ({
 }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 
-const { getAntigravityQuotaCache, handleAntigravityQuotaError, refreshAntigravityQuota, clearAntigravityStrikes } = await import("@/sse/services/antigravityQuota.js");
+const { getAntigravityQuotaCache, handleAntigravityQuotaError, refreshAntigravityQuota, clearAntigravityStrikes, invalidateAntigravityQuota } = await import("@/sse/services/antigravityQuota.js");
 const { getProviderCredentials } = await import("@/sse/services/auth.js");
 
 const MODEL = "claude-opus-4-6-thinking";
@@ -41,6 +41,22 @@ beforeEach(() => {
 });
 
 describe("Antigravity quota-aware routing", () => {
+  it("discards a quota fetch that finishes after the connection reconnects", async () => {
+    let finish;
+    let started;
+    const dispatched = new Promise(resolve => { started = resolve; });
+    mocks.getAntigravityUsage.mockImplementationOnce(() => {
+      started();
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const pending = refreshAntigravityQuota("reconnect-inflight", "old-login", {});
+    await dispatched;
+    invalidateAntigravityQuota("reconnect-inflight");
+    finish({ quotas: { [MODEL]: { remainingPercentage: 0 } } });
+    expect(await pending).toBeNull();
+    expect(getAntigravityQuotaCache().has("reconnect-inflight")).toBe(false);
+  });
+
   it("records exhausted upstream quota after 429 and returns its exact reset time", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-26T00:00:00.000Z"));

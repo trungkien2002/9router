@@ -16,8 +16,14 @@ export async function getQuotaSession() {
   return read(await getAdapter(), "session") || {};
 }
 
+function quotaRevision(db, id) {
+  const row = db.get("SELECT data FROM providerConnections WHERE id = ?", [id]);
+  return row ? JSON.parse(row.data || "{}").antigravityQuotaRevision || null : null;
+}
+
 function readingFor(db, id, model) {
-  return (read(db, "account:" + id) || []).find(entry => entry.model === model) || null;
+  const reading = (read(db, "account:" + id) || []).find(entry => entry.model === model);
+  return reading && (reading.revision || null) === quotaRevision(db, id) ? reading : null;
 }
 
 export async function getQuotaReading(id, model) {
@@ -26,13 +32,15 @@ export async function getQuotaReading(id, model) {
 
 export async function saveQuotaReading(id, value) {
   const db = await getAdapter();
-  db.transaction(() => {
+  return db.transaction(() => {
+    if ((value.revision || null) !== quotaRevision(db, id)) return false;
     const key = "account:" + id;
     // A background refresh of another tier must not invalidate a decision in flight.
     const history = read(db, key) || [];
     const prior = history.find(entry => entry.model === value.model);
-    if (prior && prior.checkedAt > value.checkedAt) return;
+    if (prior && prior.revision === value.revision && prior.checkedAt > value.checkedAt) return false;
     write(db, key, [value, ...history.filter(entry => entry.model !== value.model)].slice(0, 64));
+    return true;
   });
 }
 

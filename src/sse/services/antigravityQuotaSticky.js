@@ -80,9 +80,9 @@ async function refresh(id, model, prior) {
   const reset = Date.parse(quota?.resetAt);
   const retryAt = percent !== null && percent <= RESERVE && reset > checkedAt
     ? reset : checkedAt + FRESH_MS * 2 ** Math.max(0, attempts - 1);
-  const reading = { model, percent, checkedAt, retryAt, attempts, reason, source: quota?.source || null };
-  await saveQuotaReading(id, reading);
-  return reading;
+  const reading = { model, percent, checkedAt, retryAt, attempts, reason, source: quota?.source || null, revision: account.antigravityQuotaRevision || null };
+  const saved = await saveQuotaReading(id, reading);
+  return saved ? reading : null;
 }
 
 async function sweep() {

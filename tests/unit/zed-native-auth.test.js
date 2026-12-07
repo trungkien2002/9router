@@ -36,7 +36,9 @@ beforeAll(async () => {
   ({ generateAuthData, exchangeTokens } = await import("@/lib/oauth/providers/index.js"));
 }, 30_000);
 
-afterAll(() => {
+afterAll(async () => {
+  const { getAdapter } = await import("@/lib/db/driver.js");
+  (await getAdapter()).close();
   fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
   if (originalDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = originalDataDir;
@@ -94,6 +96,23 @@ describe("criterion 4 — RSA decrypt works", () => {
       "plaintext-token-abc",
     );
   });
+
+  // With the wrong key, OpenSSL's implicit rejection can make the PKCS#1 v1.5
+  // fallback return random bytes instead of throwing. Stubbed so it is deterministic.
+  it.each(["", "k7#Q", "fifteen-chars!!", "sixteen chars éé"])(
+    "rejects implausible PKCS#1 v1.5 fallback output %j",
+    (garbage) => {
+      const auth = createZedNativeAuthData({}, { nativeAppPort: 1 });
+      vi.spyOn(crypto, "privateDecrypt")
+        .mockImplementationOnce(() => {
+          throw new Error("oaep decoding error");
+        })
+        .mockImplementationOnce(() => Buffer.from(garbage));
+      expect(() => decryptZedAccessToken("AAAA", auth.privateKeyVerifier)).toThrow(
+        /Failed to decrypt Zed access token/,
+      );
+    },
+  );
 
   it("rejects a missing verifier instead of silently failing", () => {
     const auth = createZedNativeAuthData({}, { nativeAppPort: 1 });

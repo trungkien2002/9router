@@ -12,7 +12,7 @@ const { getAdapter } = await import("@/lib/db/driver.js");
 const { updateSettings, createProviderConnection, updateProviderConnection } = await import("@/lib/localDb");
 const { getProviderCredentials } = await import("@/sse/services/auth.js");
 const { modelReading, quotaStickyStatus } = await import("@/sse/services/antigravityQuotaSticky.js");
-const { commitQuotaSelection, getQuotaSession, getQuotaReading } = await import("@/lib/db/repos/quotaStickyRepo");
+const { commitQuotaSelection, getQuotaSession, getQuotaReading, saveQuotaReading } = await import("@/lib/db/repos/quotaStickyRepo");
 const model = "gemini-3.8-flash-medium";
 const high = "gemini-3.8-flash-high";
 const db = await getAdapter();
@@ -106,6 +106,21 @@ describe("Antigravity quota sticky through the normal credential selector", () =
     expect(usage).not.toHaveBeenCalled();
     now += 30_000;
     expect((await select()).connectionId).toBe(accounts[1].id);
+  });
+  it("rechecks after reconnect and rejects a pending observation from the old login", async () => {
+    await select();
+    await settle();
+    const old = await getQuotaReading(accounts[0].id, model);
+    await updateProviderConnection(accounts[0].id, { antigravityQuotaRevision: "new-login" });
+    expect(await getQuotaReading(accounts[0].id, model)).toBeNull();
+    expect(await saveQuotaReading(accounts[0].id, old)).toBe(false);
+    remaining.a = null;
+    expect((await select()).allRateLimited).toBe(true);
+    expect((await getQuotaSession()).id).toBe(accounts[0].id);
+    remaining.a = 50;
+    now += 31_000;
+    expect((await select()).connectionId).toBe(accounts[0].id);
+    expect((await getQuotaReading(accounts[0].id, model)).revision).toBe("new-login");
   });
   it("maps the Carbon alias to Medium and rejects unrelated tiers and families", () => {
     const q = p => ({ remainingPercentage: p });

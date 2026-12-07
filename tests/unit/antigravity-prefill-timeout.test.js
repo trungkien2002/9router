@@ -31,9 +31,15 @@ describe('Antigravity long tool prefill deadline',()=>{
  });
  it('still cancels immediately when the client disconnects during extended prefill',async()=>{
   const client=new AbortController();
-  fetchMock.mockImplementation((_url,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true})));
+  let dispatched;
+  const started = new Promise(resolve => { dispatched = resolve; });
+  fetchMock.mockImplementation((_url,{signal})=>new Promise((_,reject)=>{
+   signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+   dispatched();
+  }));
   const pending=new AntigravityExecutor().execute({model:body().model,body:body(),stream:true,credentials:{projectId:'synthetic'},signal:client.signal});
   const assertion=expect(pending).rejects.toThrow('client stopped');
+  await started;
   client.abort(new Error('client stopped'));await assertion;
   expect(fetchMock).toHaveBeenCalledTimes(1);
  });

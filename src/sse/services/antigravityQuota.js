@@ -14,6 +14,7 @@ const quotaCache = new Map();
 const lastRefreshAt = new Map();
 // In-flight refresh promises — dedup concurrent 409/429 bursts
 const inflightRefresh = new Map();
+const refreshGenerations = new Map();
 
 const MIN_REFRESH_INTERVAL_MS = 30_000; // 30s between refreshes per connection
 
@@ -207,6 +208,19 @@ export function getAntigravityQuotaCache() {
   return quotaCache;
 }
 
+// A reconnect keeps the connection ID while replacing its credentials.
+export function invalidateAntigravityQuota(connectionId) {
+  quotaCache.delete(connectionId);
+  lastRefreshAt.delete(connectionId);
+  inflightRefresh.delete(connectionId);
+  refreshGenerations.delete(connectionId);
+  for (const entries of [strikeCounts, strikeBlocks]) {
+    for (const key of entries.keys()) {
+      if (key.startsWith(connectionId + "|")) entries.delete(key);
+    }
+  }
+}
+
 /**
  * Refresh quota for a single antigravity connection from upstream API.
  * Updates in-memory cache only. Cache expiry is the upstream model resetAt.
@@ -226,16 +240,18 @@ export async function refreshAntigravityQuota(connectionId, accessToken, provide
 
   // Record every attempt so failed quota calls cannot amplify an upstream 429 burst.
   lastRefreshAt.set(connectionId, now);
-  const promise = _doRefresh(connectionId, accessToken, providerSpecificData, now);
+  const generation = {};
+  refreshGenerations.set(connectionId, generation);
+  const promise = _doRefresh(connectionId, accessToken, providerSpecificData, generation);
   inflightRefresh.set(connectionId, promise);
   try {
     return await promise;
   } finally {
-    inflightRefresh.delete(connectionId);
+    if (inflightRefresh.get(connectionId) === promise) inflightRefresh.delete(connectionId);
   }
 }
 
-async function _doRefresh(connectionId, accessToken, providerSpecificData, now) {
+async function _doRefresh(connectionId, accessToken, providerSpecificData, generation) {
   try {
     const proxyCfg = await resolveConnectionProxyConfig(providerSpecificData || {});
     const proxyOptions = {
@@ -249,7 +265,7 @@ async function _doRefresh(connectionId, accessToken, providerSpecificData, now) 
     const usage = await getAntigravityUsage(accessToken, providerSpecificData, proxyOptions);
     // 401/403 usage responses can contain an empty quotas object plus message.
     // Preserve known cache instead of replacing it with an upstream error response.
-    if (!usage?.quotas || usage.message) return null;
+    if (!usage?.quotas || usage.message || refreshGenerations.get(connectionId) !== generation) return null;
 
     // Update in-memory cache. Caller logs CACHE_BLOCK only if requested model is exhausted.
     // Strike blocks are re-asserted after every refresh so an optimistic

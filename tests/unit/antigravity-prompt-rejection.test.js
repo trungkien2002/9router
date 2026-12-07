@@ -11,6 +11,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 const { AntigravityExecutor, isAntigravityPromptRejection, moveSystemInstructionToContents, ANTIGRAVITY_PROMPT_REJECTED_MESSAGE } = await import("../../open-sse/executors/antigravity.js");
 const { parseUpstreamError } = await import("../../open-sse/utils/error.js");
 const { checkFallbackError } = await import("../../open-sse/services/accountFallback.js");
+const { resetAntigravity429GuardForTests } = await import("../../open-sse/services/antigravity429Guard.js");
 
 // Exact upstream body from the failing request log.
 const BARE = JSON.stringify({ error: { code: 429, message: "Resource has been exhausted (e.g. check quota).", status: "RESOURCE_EXHAUSTED" } });
@@ -36,7 +37,10 @@ const bypassResponse = (status, body) => {
   return res;
 };
 
-beforeEach(() => fetchMock.mockReset());
+beforeEach(() => {
+  fetchMock.mockReset();
+  resetAntigravity429GuardForTests();
+});
 
 describe("isAntigravityPromptRejection", () => {
   it("matches the bare RESOURCE_EXHAUSTED body", () => {
@@ -128,6 +132,18 @@ describe("retry with the system prompt in the first user turn", () => {
   const ok = (extra = {}) => response(200, JSON.stringify({ response: {
     candidates: [{ content: { role: "model", parts: [{ text: "pong" }] }, finishReason: "STOP", ...extra }],
   } }));
+
+  it("respects a one-attempt 429 budget during the prompt retry path", async () => {
+    vi.stubEnv("ANTIGRAVITY_MAX_429_ATTEMPTS", "1");
+    try {
+      fetchMock.mockImplementation(async () => response(429, BARE));
+      const { response: upstream } = await run();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(upstream.status).toBe(429);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("moves the system text to the front of the first user turn and succeeds", async () => {
     fetchMock.mockResolvedValueOnce(response(429, BARE)).mockResolvedValueOnce(ok());

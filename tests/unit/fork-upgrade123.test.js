@@ -60,7 +60,7 @@ describe("continuation cancellation", () => {
   it("does not retry a refused prompt after the caller aborts", async () => {
     const ctrl = new AbortController();
     fetchMock.mockImplementation(async () => { ctrl.abort(); return new Response(JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED", message: "Resource has been exhausted (e.g. check quota)." } }), { status: 429 }); });
-    await expect(new AntigravityExecutor().execute({ model: "gemini-3.8-flash-medium", body: { request: { systemInstruction: { parts: [{ text: "rules" }] }, contents: [{ role: "user", parts: [{ text: "hello" }] }] } }, stream: false, credentials: { accessToken: "secret" }, signal: ctrl.signal })).rejects.toThrow();
+    await expect(new AntigravityExecutor().execute({ model: "gemini-3.8-flash-medium", body: { request: { systemInstruction: { parts: [{ text: "rules" }] }, contents: [{ role: "user", parts: [{ text: "hello" }] }] } }, stream: false, credentials: { accessToken: "secret", projectId: "fixture-project" }, signal: ctrl.signal })).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
@@ -77,7 +77,7 @@ describe("private request diagnostics", () => {
   it("logs actual dispatch identity, headers latency and attempt without credential contents", async () => {
     const log = { info: vi.fn() }, requestDiagnostics = createRequestDiagnostics("account");
     fetchMock.mockResolvedValue(new Response("{}"));
-    await new AntigravityExecutor().execute({ model: "gemini-3.8-flash-medium", body: { model: "gemini-3.8-flash-medium", request: { contents: [{ role: "user", parts: [{ text: "private-chat" }] }], generationConfig: { thinkingConfig: { thinkingLevel: "MEDIUM" } } } }, stream: true, credentials: { accessToken: "private-key" }, log, requestDiagnostics });
+    await new AntigravityExecutor().execute({ model: "gemini-3.8-flash-medium", body: { model: "gemini-3.8-flash-medium", request: { contents: [{ role: "user", parts: [{ text: "private-chat" }] }], generationConfig: { thinkingConfig: { thinkingLevel: "MEDIUM" } } } }, stream: true, credentials: { accessToken: "private-key", projectId: "fixture-project" }, log, requestDiagnostics });
     const events = log.info.mock.calls.map(c => JSON.parse(c[1]));
     expect(events.map(e => e.event)).toEqual(["dispatch", "headers"]);
     expect(events[0]).toMatchObject({ upstreamModel: "gemini-3.8-flash-medium", tier: "MEDIUM", attempt: 1 });
