@@ -4,7 +4,9 @@ const path = require("path");
 const os = require("os");
 const { log, err } = require("../logger");
 const { TOOL_HOSTS } = require("../../shared/constants/mitmToolHosts.js");
-const { runElevatedPowerShell, isAdmin } = require("../winElevated.js");
+const { runElevatedPowerShell } = require("../winElevated.js");
+const { findManagedHosts, removeManagedHosts, windowsHostsUpdateScript } = require("./hostsEntries.js");
+const dns = require("dns").promises;
 
 /**
  * Atomic-ish write for Windows hosts file with rollback on failure.
@@ -116,9 +118,9 @@ async function flushDNS(sudoPassword) {
 function checkDNSEntry(host = null) {
   try {
     const hostsContent = fs.readFileSync(HOSTS_FILE, "utf8");
-    if (host) return hostsContent.includes(host);
+    if (host) return findManagedHosts(hostsContent, [host]).length > 0;
     // Legacy: check all antigravity hosts (backward compat)
-    return TOOL_HOSTS.antigravity.every(h => hostsContent.includes(h));
+    return TOOL_HOSTS.antigravity.every(h => findManagedHosts(hostsContent, [h]).length > 0);
   } catch {
     return false;
   }
@@ -132,7 +134,7 @@ function checkAllDNSStatus() {
     const hostsContent = fs.readFileSync(HOSTS_FILE, "utf8");
     const result = {};
     for (const [tool, hosts] of Object.entries(TOOL_HOSTS)) {
-      result[tool] = hosts.every(h => hostsContent.includes(h));
+      result[tool] = hosts.every(h => findManagedHosts(hostsContent, [h]).length > 0);
     }
     return result;
   } catch {
@@ -182,49 +184,60 @@ async function addDNSEntry(tool, sudoPassword) {
 /**
  * Remove DNS entries for a specific tool
  */
-async function removeDNSEntry(tool, sudoPassword) {
-  const hosts = TOOL_HOSTS[tool];
-  if (!hosts) throw new Error(`Unknown tool: ${tool}`);
+async function verifyNativeDNS(hosts) {
+  await Promise.all(hosts.map(async host => {
+    let timeout;
+    try {
+      const addresses = await Promise.race([
+        dns.lookup(host, { all: true }),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("DNS lookup timed out")), 5000); }),
+      ]);
+      if (!addresses.length || addresses.some(({ address }) => /^(127\.|::1$|::ffff:127\.)/i.test(address))) {
+        throw new Error("still resolves to loopback");
+      }
+    } catch (error) {
+      throw new Error(`Cannot confirm native DNS for ${host}: ${error.message}`);
+    } finally { clearTimeout(timeout); }
+  }));
+}
 
-  const entriesToRemove = hosts.filter(h => checkDNSEntry(h));
-  if (entriesToRemove.length === 0) {
-    log(`🌐 DNS ${tool}: already inactive`);
-    return;
+async function restoreHosts(hosts, sudoPassword, expectedNativeHosts = []) {
+  const current = fs.readFileSync(HOSTS_FILE, "utf8");
+  const removed = findManagedHosts(current, hosts);
+  const next = removeManagedHosts(current, hosts);
+  const verifyHosts = [...new Set([...removed, ...expectedNativeHosts])];
+  if (next === current && verifyHosts.length) {
+    try { await verifyNativeDNS(verifyHosts); return removed; } catch { /* flush stale OS cache, then verify again */ }
   }
-
-  try {
+  if (next !== current || verifyHosts.length) {
     if (IS_WIN) {
-      const current = fs.readFileSync(HOSTS_FILE, "utf8");
-      const filtered = current.split(/\r?\n/).filter(l => !entriesToRemove.some(h => l.includes(h))).join("\r\n");
-      const next = filtered.replace(/[\r\n\s]+$/g, "") + "\r\n";
-      atomicWriteHostsWin(HOSTS_FILE, current, next);
-      await runElevatedPowerShell("ipconfig /flushdns | Out-Null");
+      await runElevatedPowerShell((next !== current ? windowsHostsUpdateScript(HOSTS_FILE, current, next) : "") + `
+        ipconfig /flushdns | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to flush Windows DNS cache' }
+      `);
     } else {
-      const current = fs.readFileSync(HOSTS_FILE, "utf8");
-      const filtered = current.split(/\r?\n/).filter(l => !entriesToRemove.some(h => l.includes(h))).join("\n");
-      const next = filtered.replace(/[\r\n\s]+$/g, "") + "\n";
       const escaped = next.replace(/'/g, "'\\''");
       await execWithPassword(`printf '%s' '${escaped}' | tee ${HOSTS_FILE} > /dev/null`, sudoPassword);
       await flushDNS(sudoPassword);
     }
-    log(`🌐 DNS ${tool}: ✅ removed ${entriesToRemove.join(", ")}`);
-  } catch (error) {
-    const msg = error.message?.includes("incorrect password") ? "Wrong sudo password" : `Failed to remove DNS entry: ${error.message}`;
-    throw new Error(msg);
   }
+  const remaining = findManagedHosts(fs.readFileSync(HOSTS_FILE, "utf8"), hosts);
+  if (remaining.length) throw new Error(`Hosts cleanup incomplete: ${remaining.join(", ")}`);
+  await verifyNativeDNS(verifyHosts);
+  return removed;
 }
 
-/**
- * Remove ALL tool DNS entries (used when stopping server)
- */
-async function removeAllDNSEntries(sudoPassword) {
-  for (const tool of Object.keys(TOOL_HOSTS)) {
-    try {
-      await removeDNSEntry(tool, sudoPassword);
-    } catch (e) {
-      err(`DNS ${tool}: failed to remove — ${e.message}`);
-    }
-  }
+async function removeDNSEntry(tool, sudoPassword) {
+  const hosts = TOOL_HOSTS[tool];
+  if (!hosts) throw new Error(`Unknown tool: ${tool}`);
+  const removed = await restoreHosts(hosts, sudoPassword, hosts);
+  log(`🌐 DNS ${tool}: ${removed.length ? "removed " + removed.join(", ") : "already inactive"}`);
+}
+
+// One elevation for the entire stop; propagate cleanup/verification failures.
+async function removeAllDNSEntries(sudoPassword, expectedNativeHosts = []) {
+  const removed = await restoreHosts(Object.values(TOOL_HOSTS).flat(), sudoPassword, expectedNativeHosts);
+  log(`🌐 DNS: ✅ restored ${removed.length} tool host(s)`);
 }
 
 /**
@@ -236,9 +249,7 @@ function removeAllDNSEntriesSync() {
     if (!fs.existsSync(HOSTS_FILE)) return;
     const allHosts = Object.values(TOOL_HOSTS).flat();
     const content = fs.readFileSync(HOSTS_FILE, "utf8");
-    const eol = IS_WIN ? "\r\n" : "\n";
-    const filtered = content.split(/\r?\n/).filter(l => !allHosts.some(h => l.includes(h))).join(eol);
-    const next = filtered.replace(/[\r\n\s]+$/g, "") + eol;
+    const next = removeManagedHosts(content, allHosts);
     if (next === content) return;
     fs.writeFileSync(HOSTS_FILE, next, "utf8");
     if (IS_WIN) {

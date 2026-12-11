@@ -743,78 +743,51 @@ async function startServer(apiKey, sudoPassword, forceKillPort443 = false) {
 /**
  * Stop MITM server — removes ALL tool DNS entries first, then kills server
  */
-async function stopServer(sudoPassword) {
-  // Prevent auto-restart from triggering on intentional stop
+let stopPromise = null;
+function stopServer(sudoPassword) {
+  if (!stopPromise) stopPromise = stopServerSafely(sudoPassword).finally(() => { stopPromise = null; });
+  return stopPromise;
+}
+
+async function stopServerSafely(sudoPassword) {
   mitmIsRestarting = true;
   mitmRestartCount = 0;
-  log("⏹ Stopping server...");
-
-  // Kill server process
-  const proc = serverProcess;
-  const pidToKill = proc && !proc.killed
-    ? proc.pid
-    : (() => { try { return parseInt(fs.readFileSync(PID_FILE, "utf-8").trim(), 10); } catch { return null; } })();
-
-  if (pidToKill && isProcessAlive(pidToKill)) {
-    log(`Killing server (PID: ${pidToKill})...`);
-    killProcess(pidToKill, false, sudoPassword);
-    await new Promise(r => setTimeout(r, 1000));
-    if (isProcessAlive(pidToKill)) killProcess(pidToKill, true, sudoPassword);
-  }
-  serverProcess = null;
-  serverPid = null;
-
-  if (IS_WIN) {
-    const hostsFile = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "drivers", "etc", "hosts");
-    const allHosts = Object.values(TOOL_HOSTS).flat();
-    try {
-      const { isAdmin, runElevatedPowerShell, quotePs } = require("./winElevated.js");
-      if (isAdmin()) {
-        // Direct fs write — bypass PowerShell to avoid parser pitfalls
-        const content = fs.readFileSync(hostsFile, "utf8");
-        const filtered = content.split(/\r?\n/).filter(l => !allHosts.some(h => l.includes(h))).join("\r\n");
-        const next = filtered.replace(/[\r\n\s]+$/g, "") + "\r\n";
-        if (next !== content) fs.writeFileSync(hostsFile, next, "utf8");
-        try { require("child_process").execSync("ipconfig /flushdns", { windowsHide: true, stdio: "ignore" }); } catch { /* ignore */ }
-        log("🌐 DNS: ✅ all tool hosts removed");
-      } else {
-        const hostsList = allHosts.map(quotePs).join(",");
-        const script = `
-          $hosts = @(${hostsList})
-          $lines = Get-Content -LiteralPath ${quotePs(hostsFile)}
-          $filtered = $lines | Where-Object {
-            $line = $_
-            -not ($hosts | Where-Object { $line -match [regex]::Escape($_) })
-          }
-          Set-Content -LiteralPath ${quotePs(hostsFile)} -Value $filtered
-          ipconfig /flushdns | Out-Null
-        `;
-        await runElevatedPowerShell(script);
+  log("⏹ Restoring native DNS before stopping server...");
+  try {
+    // Failure leaves the listener and saved state intact, and reaches the API caller.
+    const dnsState = await loadDnsToolState();
+    const expectedNativeHosts = Object.entries(TOOL_HOSTS).flatMap(([tool, hosts]) => dnsState[tool] ? hosts : []);
+    await removeAllDNSEntries(sudoPassword, expectedNativeHosts);
+    const proc = serverProcess;
+    const pidToKill = proc && !proc.killed ? proc.pid
+      : (() => { try { return parseInt(fs.readFileSync(PID_FILE, "utf-8").trim(), 10); } catch { return null; } })();
+    if (pidToKill && isProcessAlive(pidToKill)) {
+      log(`Stopping server (PID: ${pidToKill})...`);
+      killProcess(pidToKill, false, sudoPassword);
+      await new Promise(r => setTimeout(r, 1000));
+      if (isProcessAlive(pidToKill)) {
+        killProcess(pidToKill, true, sudoPassword);
+        await new Promise(r => setTimeout(r, 1000));
       }
-    } catch (e) { err(`Failed to clean hosts: ${e.message}`); }
-  } else {
-    await removeAllDNSEntries(sudoPassword);
-  }
-
-  // Unset NODE_EXTRA_CA_CERTS so apps don't keep trusting stale MITM cert
-  if (IS_MAC) {
-    exec(`launchctl unsetenv NODE_EXTRA_CA_CERTS`, { windowsHide: true }, (e) => {
-      if (e) log(`[launchctl] Failed to unset NODE_EXTRA_CA_CERTS: ${e.message}`);
-      else log(`[launchctl] NODE_EXTRA_CA_CERTS unset`);
-    });
-  } else if (IS_WIN) {
-    exec(`reg delete HKCU\\Environment /F /V NODE_EXTRA_CA_CERTS`, { windowsHide: true }, (e) => {
-      if (e) log(`[reg] Failed to unset NODE_EXTRA_CA_CERTS: ${e.message}`);
-      else log(`[reg] NODE_EXTRA_CA_CERTS unset`);
-    });
-  }
-
-  try { fs.unlinkSync(PID_FILE); } catch { /* ignore */ }
-  try { fs.unlinkSync(LOCK_FILE); } catch { /* ignore */ }
-  await saveMitmSettings(false, null);
-  mitmIsRestarting = false;
-
-  return { running: false, pid: null };
+      if (isProcessAlive(pidToKill)) throw new Error("Native DNS was restored, but the MITM process did not stop.");
+    }
+    serverProcess = null;
+    serverPid = null;
+    if (IS_MAC) {
+      exec("launchctl unsetenv NODE_EXTRA_CA_CERTS", { windowsHide: true }, e => { if (e) log(`[launchctl] ${e.message}`); });
+    } else if (IS_WIN) {
+      exec("reg delete HKCU\\Environment /F /V NODE_EXTRA_CA_CERTS", { windowsHide: true }, e => { if (e) log(`[reg] ${e.message}`); });
+    }
+    try { fs.unlinkSync(PID_FILE); } catch { /* already stopped */ }
+    try { fs.unlinkSync(LOCK_FILE); } catch { /* already stopped */ }
+    if (_updateSettings) {
+      const previous = _getSettings ? await _getSettings() : {};
+      await _updateSettings({ mitmEnabled: false, dnsToolEnabled: {
+        ...(previous.dnsToolEnabled || {}), ...Object.fromEntries(Object.keys(TOOL_HOSTS).map(tool => [tool, false])),
+      } });
+    }
+    return { running: false, pid: null };
+  } finally { mitmIsRestarting = false; }
 }
 
 /**
