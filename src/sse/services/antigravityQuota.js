@@ -208,6 +208,17 @@ export function getAntigravityQuotaCache() {
   return quotaCache;
 }
 
+// Accept the same fresh usage read that released persistent 429 locks.
+// Preserve strike blocks and reject reads older than an in-flight refresh.
+export function acceptAntigravityQuotaUsage(connectionId, usage, readStartedAt) {
+  if (!usage?.quotas || usage.message || !Number.isFinite(readStartedAt)) return false;
+  if ((lastRefreshAt.get(connectionId) || 0) > readStartedAt) return false;
+  quotaCache.set(connectionId, applyActiveStrikeBlocks(connectionId, { ...usage.quotas }));
+  lastRefreshAt.set(connectionId, Date.now());
+  refreshGenerations.delete(connectionId);
+  return true;
+}
+
 // A reconnect keeps the connection ID while replacing its credentials.
 export function invalidateAntigravityQuota(connectionId) {
   quotaCache.delete(connectionId);

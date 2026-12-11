@@ -27,7 +27,7 @@ vi.mock("open-sse/services/usage/google.js", () => ({
 }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 
-const { getAntigravityQuotaCache, handleAntigravityQuotaError, refreshAntigravityQuota, clearAntigravityStrikes, invalidateAntigravityQuota } = await import("@/sse/services/antigravityQuota.js");
+const { getAntigravityQuotaCache, handleAntigravityQuotaError, refreshAntigravityQuota, clearAntigravityStrikes, invalidateAntigravityQuota, acceptAntigravityQuotaUsage } = await import("@/sse/services/antigravityQuota.js");
 const { getProviderCredentials } = await import("@/sse/services/auth.js");
 
 const MODEL = "claude-opus-4-6-thinking";
@@ -41,6 +41,15 @@ beforeEach(() => {
 });
 
 describe("Antigravity quota-aware routing", () => {
+  it("replaces a stale zero quota after a fresh usage read without mutating the response", () => {
+    const cache = getAntigravityQuotaCache();
+    cache.set("usage-recovered", { "gemini-test": { remainingPercentage: 0, resetAt: new Date(Date.now() + 600_000).toISOString() } });
+    const usage = { quotas: { "gemini-test": { remainingPercentage: 80 } } };
+    expect(acceptAntigravityQuotaUsage("usage-recovered", usage, Date.now())).toBe(true);
+    expect(cache.get("usage-recovered")["gemini-test"].remainingPercentage).toBe(80);
+    expect(cache.get("usage-recovered")).not.toBe(usage.quotas);
+  });
+
   it("discards a quota fetch that finishes after the connection reconnects", async () => {
     let finish;
     let started;
